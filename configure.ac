@@ -212,17 +212,18 @@ dnl Provide implementation of some required functions if necessary
 AC_REPLACE_FUNCS(getopt_long asprintf vasprintf strlcpy strlcat getline ctime_r asctime_r localtime_r gmtime_r pread strcasestr fmtcheck dprintf)
 
 dnl Checks for libraries
+dnl (z, bz2, lzma and zstd are opened by compress.c: nothing links them.)
 if test "$enable_zlib" != "no"; then
-  AC_CHECK_LIB(z, gzopen)
+  AC_CHECK_LIB(z, gzopen, [:])
 fi
 if test "$enable_bzlib" != "no"; then
-  AC_CHECK_LIB(bz2, BZ2_bzCompressInit)
+  AC_CHECK_LIB(bz2, BZ2_bzCompressInit, [:])
 fi
 if test "$enable_xzlib" != "no"; then
-  AC_CHECK_LIB(lzma, lzma_stream_decoder)
+  AC_CHECK_LIB(lzma, lzma_stream_decoder, [:])
 fi
 if test "$enable_zstdlib" != "no"; then
-  AC_CHECK_LIB(zstd, ZSTD_createDStream)
+  AC_CHECK_LIB(zstd, ZSTD_createDStream, [:])
 fi
 if test "$enable_lzlib" != "no"; then
   AC_CHECK_LIB(lz, LZ_decompress_open)

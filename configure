@@ -16140,10 +16140,7 @@ fi
 printf "%s\n" "$ac_cv_lib_z_gzopen" >&6; }
 if test "x$ac_cv_lib_z_gzopen" = xyes
 then :
-  printf "%s\n" "#define HAVE_LIBZ 1" >>confdefs.h
-
-  LIBS="-lz $LIBS"
-
+  :
 fi
 
 fi
@@ -16193,10 +16190,7 @@ fi
 printf "%s\n" "$ac_cv_lib_bz2_BZ2_bzCompressInit" >&6; }
 if test "x$ac_cv_lib_bz2_BZ2_bzCompressInit" = xyes
 then :
-  printf "%s\n" "#define HAVE_LIBBZ2 1" >>confdefs.h
-
-  LIBS="-lbz2 $LIBS"
-
+  :
 fi
 
 fi
@@ -16246,10 +16240,7 @@ fi
 printf "%s\n" "$ac_cv_lib_lzma_lzma_stream_decoder" >&6; }
 if test "x$ac_cv_lib_lzma_lzma_stream_decoder" = xyes
 then :
-  printf "%s\n" "#define HAVE_LIBLZMA 1" >>confdefs.h
-
-  LIBS="-llzma $LIBS"
-
+  :
 fi
 
 fi
@@ -16299,10 +16290,7 @@ fi
 printf "%s\n" "$ac_cv_lib_zstd_ZSTD_createDStream" >&6; }
 if test "x$ac_cv_lib_zstd_ZSTD_createDStream" = xyes
 then :
-  printf "%s\n" "#define HAVE_LIBZSTD 1" >>confdefs.h
-
-  LIBS="-lzstd $LIBS"
-
+  :
 fi
 
 fi

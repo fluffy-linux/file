@@ -98,6 +98,81 @@ typedef void (*sig_t)(int);
 #endif
 #endif
 
+#if defined(BUILTIN_DECOMPRESS) || defined(BUILTIN_BZLIB) || \
+    defined(BUILTIN_XZLIB) || defined(BUILTIN_ZSTDLIB)
+/*
+ * A library is opened when the first file that it decompresses is met:
+ * without -z, or without such files, none is wanted.  A program that only
+ * asks what a file is needs none of them installed.
+ */
+#include <dlfcn.h>
+#include <pthread.h>
+
+/* https://uapi-group.org/specifications/specs/elf_dlopen_metadata/ */
+#define DLOPEN_NOTE(name, json_) \
+static const struct { \
+	uint32_t namesz, descsz, type; \
+	char vendor[4]; \
+	char json[sizeof(json_)]; \
+} name ## _note \
+    __attribute__((__used__, __aligned__(4), __section__(".note.dlopen"))) = { \
+	4, sizeof(json_), 0x407c0c0a, "FDO", json_ \
+}
+
+#define DL_DECLARE(symbol)	static __typeof__(symbol) *dl_ ## symbol;
+#define DL_LOAD(symbol) \
+	|| (*(void **)&dl_ ## symbol = dlsym(lib, #symbol)) == NULL
+
+/*
+ * name_open(): the library opened, once for all threads.  The message is
+ * empty, or says why it can't be used.
+ */
+#define DL_LIBRARY(name, soname, SYMBOLS) \
+DLOPEN_NOTE(name, "[{\"feature\":\"" #name "\"," \
+    "\"description\":\"Look inside files compressed with " #name "\"," \
+    "\"priority\":\"recommended\",\"soname\":[\"" soname "\"]}]"); \
+SYMBOLS(DL_DECLARE) \
+static char name ## _message[256]; \
+static void \
+name ## _open_once(void) \
+{ \
+	void *lib = dlopen(soname, RTLD_NOW); \
+	if (lib == NULL SYMBOLS(DL_LOAD)) \
+		(void)snprintf(name ## _message, sizeof(name ## _message), \
+		    "%s", dlerror()); \
+} \
+static const char * \
+name ## _open(void) \
+{ \
+	static pthread_once_t once = PTHREAD_ONCE_INIT; \
+	(void)pthread_once(&once, name ## _open_once); \
+	return name ## _message; \
+}
+#endif
+
+#ifdef BUILTIN_DECOMPRESS
+#define ZLIB_SYMBOLS(_) _(inflateInit2_) _(inflate) _(inflateEnd) _(zError)
+DL_LIBRARY(zlib, "libz.so.1", ZLIB_SYMBOLS)
+#endif
+
+#ifdef BUILTIN_BZLIB
+#define BZLIB_SYMBOLS(_) _(BZ2_bzDecompressInit) _(BZ2_bzDecompress) \
+    _(BZ2_bzDecompressEnd)
+DL_LIBRARY(bzip2, "libbz2.so.1.0", BZLIB_SYMBOLS)
+#endif
+
+#ifdef BUILTIN_XZLIB
+#define XZLIB_SYMBOLS(_) _(lzma_auto_decoder) _(lzma_code) _(lzma_end)
+DL_LIBRARY(xz, "liblzma.so.5", XZLIB_SYMBOLS)
+#endif
+
+#ifdef BUILTIN_ZSTDLIB
+#define ZSTDLIB_SYMBOLS(_) _(ZSTD_createDStream) _(ZSTD_DCtx_reset) \
+    _(ZSTD_decompressStream) _(ZSTD_freeDStream) _(ZSTD_isError) \
+    _(ZSTD_getErrorCode)
+DL_LIBRARY(zstd, "libzstd.so.1", ZSTDLIB_SYMBOLS)
+#endif
+
 #ifdef DEBUG
 int tty = -1;
 #define DPRINTF(...)	do { \
@@ -622,6 +697,9 @@ uncompresszlib(const unsigned char *old, unsigned char **newch,
 	z_stream z;
 
 	DPRINTF("builtin zlib decompression\n");
+	if (*zlib_open() != '\0')
+		return makeerror(newch, n, "%s", zlib_open());
+
 	z.next_in = CCAST(Bytef *, old);
 	z.avail_in = CAST(uint32_t, *n);
 	z.next_out = *newch;
@@ -630,19 +708,20 @@ uncompresszlib(const unsigned char *old, unsigned char **newch,
 	z.zfree = Z_NULL;
 	z.opaque = Z_NULL;
 
-	/* LINTED bug in header macro */
-	rc = zlib ? inflateInit(&z) : inflateInit2(&z, -15);
+	/* (inflateInit2, which is a macro; 15 is inflateInit's.) */
+	rc = (*dl_inflateInit2_)(&z, zlib ? 15 : -15, ZLIB_VERSION,
+	    CAST(int, sizeof(z)));
 	if (rc != Z_OK)
 		goto err;
 
-	rc = inflate(&z, Z_SYNC_FLUSH);
+	rc = (*dl_inflate)(&z, Z_SYNC_FLUSH);
 	if (rc != Z_OK && rc != Z_STREAM_END) {
-		inflateEnd(&z);
+		(*dl_inflateEnd)(&z);
 		goto err;
 	}
 
 	*n = CAST(size_t, z.total_out);
-	rc = inflateEnd(&z);
+	rc = (*dl_inflateEnd)(&z);
 	if (rc != Z_OK)
 		goto err;
 
@@ -651,7 +730,7 @@ uncompresszlib(const unsigned char *old, unsigned char **newch,
 
 	return OKDATA;
 err:
-	return makeerror(newch, n, "%s", z.msg ? z.msg : zError(rc));
+	return makeerror(newch, n, "%s", z.msg ? z.msg : (*dl_zError)(rc));
 }
 #endif
 
@@ -664,8 +743,11 @@ uncompressbzlib(const unsigned char *old, unsigned char **newch,
 	bz_stream bz;
 
 	DPRINTF("builtin bzlib decompression\n");
+	if (*bzip2_open() != '\0')
+		return makeerror(newch, n, "%s", bzip2_open());
+
 	memset(&bz, 0, sizeof(bz));
-	rc = BZ2_bzDecompressInit(&bz, 0, 0);
+	rc = (*dl_BZ2_bzDecompressInit)(&bz, 0, 0);
 	if (rc != BZ_OK)
 		goto err;
 
@@ -674,16 +756,16 @@ uncompressbzlib(const unsigned char *old, unsigned char **newch,
 	bz.next_out = RCAST(char *, *newch);
 	bz.avail_out = CAST(unsigned int, bytes_max);
 
-	rc = BZ2_bzDecompress(&bz);
+	rc = (*dl_BZ2_bzDecompress)(&bz);
 	if (rc != BZ_OK && rc != BZ_STREAM_END) {
-		BZ2_bzDecompressEnd(&bz);
+		(*dl_BZ2_bzDecompressEnd)(&bz);
 		goto err;
 	}
 
 	/* Assume byte_max is within 32bit */
 	/* assert(bz.total_out_hi32 == 0); */
 	*n = CAST(size_t, bz.total_out_lo32);
-	rc = BZ2_bzDecompressEnd(&bz);
+	rc = (*dl_BZ2_bzDecompressEnd)(&bz);
 	if (rc != BZ_OK)
 		goto err;
 
@@ -705,8 +787,11 @@ uncompressxzlib(const unsigned char *old, unsigned char **newch,
 	lzma_stream xz;
 
 	DPRINTF("builtin xzlib decompression\n");
+	if (*xz_open() != '\0')
+		return makeerror(newch, n, "%s", xz_open());
+
 	memset(&xz, 0, sizeof(xz));
-	rc = lzma_auto_decoder(&xz, UINT64_MAX, 0);
+	rc = (*dl_lzma_auto_decoder)(&xz, UINT64_MAX, 0);
 	if (rc != LZMA_OK)
 		goto err;
 
@@ -715,15 +800,15 @@ uncompressxzlib(const unsigned char *old, unsigned char **newch,
 	xz.next_out = RCAST(uint8_t *, *newch);
 	xz.avail_out = CAST(unsigned int, bytes_max);
 
-	rc = lzma_code(&xz, LZMA_RUN);
+	rc = (*dl_lzma_code)(&xz, LZMA_RUN);
 	if (rc != LZMA_OK && rc != LZMA_STREAM_END) {
-		lzma_end(&xz);
+		(*dl_lzma_end)(&xz);
 		goto err;
 	}
 
 	*n = CAST(size_t, xz.total_out);
 
-	lzma_end(&xz);
+	(*dl_lzma_end)(&xz);
 
 	/* let's keep the nul-terminate tradition */
 	(*newch)[*n] = '\0';
@@ -745,13 +830,16 @@ uncompresszstd(const unsigned char *old, unsigned char **newch,
 	ZSTD_outBuffer out;
 
 	DPRINTF("builtin zstd decompression\n");
-	if ((zstd = ZSTD_createDStream()) == NULL) {
+	if (*zstd_open() != '\0')
+		return makeerror(newch, n, "%s", zstd_open());
+
+	if ((zstd = (*dl_ZSTD_createDStream)()) == NULL) {
 		return makeerror(newch, n, "No ZSTD decompression stream, %s",
 		    strerror(errno));
 	}
 
-	rc = ZSTD_DCtx_reset(zstd, ZSTD_reset_session_only);
-	if (ZSTD_isError(rc))
+	rc = (*dl_ZSTD_DCtx_reset)(zstd, ZSTD_reset_session_only);
+	if ((*dl_ZSTD_isError)(rc))
 		goto err;
 
 	in.src = CCAST(const void *, old);
@@ -761,21 +849,21 @@ uncompresszstd(const unsigned char *old, unsigned char **newch,
 	out.size = bytes_max;
 	out.pos = 0;
 
-	rc = ZSTD_decompressStream(zstd, &out, &in);
-	if (ZSTD_isError(rc))
+	rc = (*dl_ZSTD_decompressStream)(zstd, &out, &in);
+	if ((*dl_ZSTD_isError)(rc))
 		goto err;
 
 	*n = out.pos;
 
-	ZSTD_freeDStream(zstd);
+	(*dl_ZSTD_freeDStream)(zstd);
 
 	/* let's keep the nul-terminate tradition */
 	(*newch)[*n] = '\0';
 
 	return OKDATA;
 err:
-	ZSTD_freeDStream(zstd);
-	return makeerror(newch, n, "zstd error %d", ZSTD_getErrorCode(rc));
+	(*dl_ZSTD_freeDStream)(zstd);
+	return makeerror(newch, n, "zstd error %d", (*dl_ZSTD_getErrorCode)(rc));
 }
 #endif
 
